@@ -5,7 +5,7 @@
 ## Qué hace
 - **Clientes:** número, nombre, teléfono, nota y límite de deuda opcional. La lista muestra el saldo y se puede buscar.
 - **Movimientos**, con fecha y nota:
-  - Jugada: sorteo (de una lista global editable; al inicio mediodía, tarde y noche) y monto total (sin los números jugados). Aumenta la deuda.
+  - Jugada: sorteo (de una lista global editable; al inicio mediodía, tarde y noche) y monto total (sin los números jugados). Aumenta la deuda. Se pueden anotar varias seguidas con monto y Enter; cada una queda como jugada aparte.
   - Premio: monto **escrito a mano**. Baja la deuda.
   - Abono: SINPE o efectivo. Baja la deuda.
   - Pago al cliente: lo que se le entrega de sus premios. Baja su saldo a favor.

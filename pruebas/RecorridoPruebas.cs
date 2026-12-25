@@ -88,12 +88,13 @@ public class RecorridoPruebas
             Enter(d);
             Assert.Empty(w.OwnedWindows);
 
-            // Jugada completa solo con el teclado: monto y Enter.
+            // Jugada completa solo con el teclado: monto, Enter para agregar y Enter para guardar.
             Clic(w, "Anotar jugada");
             d = Dialogo(w);
             Teclear(d, "11.000");
             Assert.True(Dice(d, "Quedaría: debe ₡11.000. Pasa su límite de ₡10.000."));
             Foto(d, "jugada");
+            Enter(d);
             Enter(d);
             Assert.Empty(w.OwnedWindows);
             Assert.Equal("₡11.000", Saldo(w));
@@ -190,7 +191,7 @@ public class RecorridoPruebas
             Assert.Equal(["Nica 3pm", "Panamá"], combo.Items.Cast<string>());
             combo.SelectedItem = "Panamá";
             Teclear(d, "1000");
-            Enter(d);
+            Clic(d, "Guardar jugada");
             Assert.True(Dice(w, "Panamá"));
             w.Close();
 
@@ -202,5 +203,64 @@ public class RecorridoPruebas
         }, CancellationToken.None);
     }
 
-    private static string Nombre(Button b) => Avalonia.Automation.AutomationProperties.GetName(b) ?? "";
+    [Fact]
+    public async Task VariasJugadasSeguidasQuedanAparte()
+    {
+        var dir = Directory.CreateTempSubdirectory("cuentas-").FullName;
+        File.WriteAllText(Path.Combine(dir, "datos.json"), """
+            {"clientes":[{"id":"a","numero":1,"nombre":"Ana","telefono":"","nota":""}],"movimientos":[]}
+            """);
+        using var sesion = HeadlessUnitTestSession.StartNew(typeof(AppDePrueba));
+        await sesion.Dispatch(() =>
+        {
+            var w = new VentanaPrincipal(new Almacen(dir));
+            w.Show();
+            Uno<Button>(w, b => Nombre(b).StartsWith("1 Ana")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            Clic(w, "Anotar jugada");
+            var d = Dialogo(w);
+            Enter(d); // vacío y sin lista: no guarda nada
+            Assert.True(Dice(d, "no se entiende"));
+            Teclear(d, "1.000", "9.999", "2000");
+            Enter(d);
+            Teclear(d, "abc");
+            Enter(d);
+            Assert.True(Dice(d, "no se entiende"));
+            Uno<TextBox>(d, t => Nombre(t) == "Monto de la jugada").Text = "";
+            Uno<Button>(d, b => Nombre(b) == "Quitar jugada 2").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Teclear(d, "500"); // escrito, sin agregar: también cuenta
+            Assert.True(Dice(d, "3 jugadas: ₡3.500. Quedaría: debe ₡3.500."));
+            Foto(d, "varias");
+            Clic(d, "Guardar 3 jugadas");
+            Assert.Empty(w.OwnedWindows);
+            Assert.Equal("₡3.500", Saldo(w));
+            Foto(w, "varias-principal");
+
+            // Anular quita solo una: la más reciente.
+            Clic(w, "Anular");
+            Clic(Dialogo(w), "Anular");
+            Assert.Equal("₡3.000", Saldo(w));
+
+            // Cancelar con jugadas pendientes avisa una vez y luego descarta.
+            Clic(w, "Anotar jugada");
+            d = Dialogo(w);
+            Teclear(d, "7000");
+            Enter(d);
+            Clic(d, "Cancelar");
+            Assert.True(Dice(d, "1 jugada sin guardar"));
+            Clic(d, "Cancelar");
+            Assert.Empty(w.OwnedWindows);
+            Assert.Equal("₡3.000", Saldo(w));
+            w.Close();
+
+            using var a = new Almacen(dir);
+            var movs = a.Cargar().Movimientos!;
+            Assert.Equal([1000L, 2000, 500], movs.OrderBy(m => m.Creado).Select(m => m.Monto));
+            Assert.Equal(3, movs.Select(m => m.Id).Distinct().Count());
+            Assert.Single(movs.Select(m => (m.Sorteo, m.Fecha)).Distinct());
+            return true;
+        }, CancellationToken.None);
+    }
+
+    private static string Nombre(Control b) => Avalonia.Automation.AutomationProperties.GetName(b) ?? "";
 }

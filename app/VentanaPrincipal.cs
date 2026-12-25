@@ -135,7 +135,9 @@ public sealed class VentanaPrincipal : Window
 
     private void Anotar(Cliente c, string tipo) => new FormMovimiento(c, tipo, Cuentas.Saldo(MovsDe(c.Id)),
         _sorteos, Cuentas.SorteoSugerido(_sorteos, _movs, DateTime.Now.Hour),
-        m => Guardar(_clientes, [.. _movs, m], $"{Cuentas.NombreDe(tipo)} por {Cuentas.Colones(m.Monto)} guardado")).ShowDialog(this);
+        nuevos => Guardar(_clientes, [.. _movs, .. nuevos], nuevos.Count == 1
+            ? $"{Cuentas.NombreDe(tipo)} por {Cuentas.Colones(nuevos[0].Monto)} guardado"
+            : $"{nuevos.Count} jugadas por {Cuentas.Colones(nuevos.Sum(m => m.Monto))} guardadas")).ShowDialog(this);
 
     private void EditarSorteos() =>
         new FormSorteos(_sorteos, nuevos => Guardar(_clientes, _movs, "Sorteos guardados", nuevos)).ShowDialog(this);

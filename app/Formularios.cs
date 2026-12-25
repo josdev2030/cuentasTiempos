@@ -12,6 +12,7 @@ public class Formulario : Window
     private readonly TextBlock _error = Ui.Texto("", color: Ui.Rojo);
 
     protected Control? Foco;
+    private readonly Button _guardar;
 
     public Formulario(string titulo, string boton, Func<string?>? alGuardar = null, bool peligro = false, params Control[] cuerpo)
     {
@@ -27,7 +28,7 @@ public class Formulario : Window
         _error.IsVisible = false;
         var cancelar = Ui.Boton("Cancelar", Close);
         cancelar.IsCancel = true;
-        var guardar = Ui.Boton(boton, Enviar, principal: true);
+        var guardar = _guardar = Ui.Boton(boton, Enviar, principal: true);
         guardar.IsDefault = true;
         if (peligro)
         {
@@ -52,6 +53,7 @@ public class Formulario : Window
 
     protected StackPanel Cuerpo { get; }
     protected Func<string?>? AlGuardar { get; set; }
+    protected string TextoGuardar { set => _guardar.Content = value; }
 
     private void Enviar()
     {
@@ -177,9 +179,14 @@ public sealed class FormMovimiento : Formulario
     private readonly long _saldo;
     private readonly TextBox _monto = new() { MaxLength = 20 };
     private readonly TextBlock _queda = Ui.Texto("");
+    // Jugadas ya agregadas con Enter, todavía sin guardar.
+    private readonly List<long> _montos = [];
+    private readonly StackPanel _filas = new() { Margin = new Thickness(0, 0, 14, 0) };
+    private readonly StackPanel _lista;
+    private bool _puedeCerrar;
 
     public FormMovimiento(Cliente cliente, string tipo, long saldo, IReadOnlyList<string> sorteos, string sugerido,
-        Func<Movimiento, string?> guardar)
+        Func<List<Movimiento>, string?> guardar)
         : base(Titulo(tipo), "Guardar " + (tipo == Cuentas.Pago ? "pago" : tipo))
     {
         (_cliente, _tipo, _saldo) = (cliente, tipo, saldo);
@@ -198,28 +205,90 @@ public sealed class FormMovimiento : Formulario
         Cuerpo.Children.Add(Ui.Texto($"{cliente.Numero} · {cliente.Nombre}"));
         Foco = _monto;
         _monto.TextChanged += (_, _) => Calcular();
-        Cuerpo.Children.AddRange([Ui.Campo(tipo switch
+        _lista = Ui.Pila(4, new ScrollViewer { Content = _filas, MaxHeight = 170 },
+            Ui.Texto("Se guardan como jugadas aparte, con la misma fecha, sorteo y nota.", 12, Ui.Suave));
+        var campo = Ui.Campo(tipo switch
         {
-            Cuentas.Jugada => "Monto total de la jugada", Cuentas.Premio => "Cuánto pegó",
+            Cuentas.Jugada => "Monto de la jugada", Cuentas.Premio => "Cuánto pegó",
             Cuentas.Abono => "Cuánto abonó el cliente", _ => "Cuánto se le entregó"
-        }, _monto), pareja]);
+        }, _monto, tipo == Cuentas.Jugada ? "Enter agrega la jugada y sigue con otra. Enter con el campo vacío guarda." : null);
+        Cuerpo.Children.AddRange([campo, _lista, pareja]);
+        if (tipo == Cuentas.Jugada)
+            _monto.KeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Enter || string.IsNullOrWhiteSpace(_monto.Text)) return;
+                e.Handled = true;
+                Agregar();
+            };
         Cuerpo.Children.AddRange([Ui.Campo("Nota (opcional)", nota),
             new Border { Background = Ui.Fondo, CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10), Child = _queda }]);
-        Calcular();
+        PintarLista();
 
         AlGuardar = () =>
         {
             if (fecha.SelectedDate is not { } dia) return "Elige la fecha.";
-            var monto = Cuentas.LeerMonto(_monto.Text);
-            if (monto is null) return "El monto no se entiende. Ejemplo: 5.000";
-            return guardar(new Movimiento
+            List<long> montos = [.. _montos];
+            // Lo que quedó escrito sin agregar también cuenta.
+            if (montos.Count == 0 || !string.IsNullOrWhiteSpace(_monto.Text))
+            {
+                if (Cuentas.LeerMonto(_monto.Text) is not { } monto) return NoSeEntiende;
+                montos.Add(monto);
+            }
+            var ahora = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var error = guardar([.. montos.Select((monto, i) => new Movimiento
             {
                 Id = Guid.NewGuid().ToString(), ClienteId = cliente.Id, Tipo = tipo, Fecha = dia.ToString("yyyy-MM-dd"),
-                Creado = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Monto = monto.Value, Nota = nota.Text?.Trim(),
+                Creado = ahora + i, Monto = monto, Nota = nota.Text?.Trim(),
                 Sorteo = conSorteo ? sorteo.SelectedItem as string : null,
                 Metodo = conSorteo ? null : metodo.SelectedItem as string
-            });
+            })]);
+            _puedeCerrar = error is null;
+            return error;
         };
+    }
+
+    private const string NoSeEntiende = "El monto no se entiende. Ejemplo: 5.000";
+
+    /// <summary>No deja perder de un solo toque las jugadas que faltan por guardar.</summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (!_puedeCerrar && _montos.Count > 0 && e.CloseReason == WindowCloseReason.WindowClosing)
+        {
+            e.Cancel = _puedeCerrar = true;
+            MostrarError($"Hay {_montos.Count} {(_montos.Count == 1 ? "jugada" : "jugadas")} sin guardar. Cancela otra vez para descartar.");
+        }
+        base.OnClosing(e);
+    }
+
+    private void Agregar()
+    {
+        if (Cuentas.LeerMonto(_monto.Text) is not { } monto) { MostrarError(NoSeEntiende); return; }
+        _montos.Add(monto);
+        _monto.Text = "";
+        PintarLista();
+    }
+
+    private void PintarLista()
+    {
+        _puedeCerrar = false;
+        MostrarError(null);
+        _lista.IsVisible = _montos.Count > 0;
+        _filas.Children.Clear();
+        // La última arriba, para que siempre se vea.
+        for (var i = _montos.Count - 1; i >= 0; i--)
+        {
+            var n = i;
+            var texto = Ui.Texto($"{n + 1}.  {Cuentas.Colones(_montos[n])}");
+            texto.VerticalAlignment = VerticalAlignment.Center;
+            var quitar = Ui.Enlace("Quitar", () => { _montos.RemoveAt(n); PintarLista(); _monto.Focus(); }).En(1);
+            Avalonia.Automation.AutomationProperties.SetName(quitar, $"Quitar jugada {n + 1}");
+            _filas.Children.Add(new Border
+            {
+                BorderBrush = Ui.Borde, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3),
+                Child = Ui.Columnas("*,Auto", texto, quitar)
+            });
+        }
+        Calcular();
     }
 
     private static string Titulo(string tipo) => tipo switch
@@ -229,11 +298,14 @@ public sealed class FormMovimiento : Formulario
 
     private void Calcular()
     {
-        var total = Cuentas.LeerMonto(_monto.Text) ?? 0;
+        var escrito = Cuentas.LeerMonto(_monto.Text) ?? 0;
+        var total = _montos.Sum() + escrito;
+        var cuantas = _montos.Count + (escrito > 0 ? 1 : 0);
+        if (_tipo == Cuentas.Jugada) TextoGuardar = cuantas > 1 ? $"Guardar {cuantas} jugadas" : "Guardar jugada";
         var nuevo = _saldo + Cuentas.Signo(_tipo) * total;
         var estado = Cuentas.EstadoDe(nuevo, _cliente.Limite);
         _queda.Foreground = Ui.Color(estado);
-        _queda.Text = $"{(total > 0 ? "Quedaría" : "Ahora")}: {Cuentas.SaldoTexto(nuevo)}."
+        _queda.Text = (cuantas > 1 ? $"{cuantas} jugadas: {Cuentas.Colones(total)}. " : "") + $"{(total > 0 ? "Quedaría" : "Ahora")}: {Cuentas.SaldoTexto(nuevo)}."
             + (estado == Estado.Pasado ? $" Pasa su límite de {Cuentas.Colones(_cliente.Limite!.Value)}." : "");
     }
 }
