@@ -1,0 +1,206 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using CuentasTiempos;
+using Xunit;
+
+public static class AppDePrueba
+{
+    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+}
+
+/// <summary>Usa la ventana real con teclado y botones, sin mostrarla en pantalla.</summary>
+public class RecorridoPruebas
+{
+    private static T Uno<T>(Window w, Func<T, bool> f) where T : Control
+    {
+        Dispatcher.UIThread.RunJobs();
+        return w.GetVisualDescendants().OfType<T>().First(f);
+    }
+
+    private static void Clic(Window w, string texto)
+    {
+        Uno<Button>(w, b => b.Content as string == texto).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static void Teclear(Window w, params string[] textos)
+    {
+        for (var i = 0; i < textos.Length; i++)
+        {
+            if (i > 0) Enter(w);
+            if (textos[i] != "") w.KeyTextInput(textos[i]);
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    private static void Enter(Window w)
+    {
+        w.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        // Sin soltar la tecla: la ventana puede haberse cerrado ya.
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static Window Dialogo(Window w) { Dispatcher.UIThread.RunJobs(); return w.OwnedWindows.Single(); }
+    private static string Saldo(Window w) => Uno<TextBlock>(w, t => t.Name == "Saldo").Text!;
+    private static bool Dice(Window w, string texto)
+    {
+        Dispatcher.UIThread.RunJobs();
+        return w.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text?.Contains(texto) == true);
+    }
+
+    private static void Foto(Window w, string nombre)
+    {
+        if (Environment.GetEnvironmentVariable("FOTOS") is not { Length: > 0 } dir) return;
+        Dispatcher.UIThread.RunJobs();
+        w.CaptureRenderedFrame()?.Save(Path.Combine(dir, nombre + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+    }
+
+    private static void Anotar(Window w, string boton, string monto, string guardar)
+    {
+        Clic(w, boton);
+        var d = Dialogo(w);
+        Teclear(d, monto);
+        Clic(d, guardar);
+        Assert.Empty(w.OwnedWindows);
+    }
+
+    [Fact]
+    public async Task ClienteJugadaAbonoPremioPagoAnularYReabrir()
+    {
+        var dir = Directory.CreateTempSubdirectory("cuentas-").FullName;
+        using var sesion = HeadlessUnitTestSession.StartNew(typeof(AppDePrueba));
+        await sesion.Dispatch(async () =>
+        {
+            var w = new VentanaPrincipal(new Almacen(dir));
+            w.Show();
+            Clic(w, "Nuevo cliente");
+            var d = Dialogo(w);
+            Teclear(d, "María");
+            Uno<TextBox>(d, t => Avalonia.Automation.AutomationProperties.GetName(t) == "Límite de deuda").Text = "10.000";
+            Foto(d, "cliente");
+            Enter(d);
+            Assert.Empty(w.OwnedWindows);
+
+            // Jugada completa solo con el teclado: monto y Enter.
+            Clic(w, "Anotar jugada");
+            d = Dialogo(w);
+            Teclear(d, "11.000");
+            Assert.True(Dice(d, "Quedaría: debe ₡11.000. Pasa su límite de ₡10.000."));
+            Foto(d, "jugada");
+            Enter(d);
+            Assert.Empty(w.OwnedWindows);
+            Assert.Equal("₡11.000", Saldo(w));
+            Assert.True(Dice(w, "Pasó su límite"));
+
+            Anotar(w, "Abono", "4.000", "Guardar abono");
+            Assert.Equal("₡7.000", Saldo(w));
+            Anotar(w, "Premio", "42.500", "Guardar premio");
+            Assert.Equal("₡35.500", Saldo(w));
+            Assert.True(Dice(w, "A favor"));
+            Anotar(w, "Pagarle", "35500", "Guardar pago");
+            Assert.Equal("₡0", Saldo(w));
+
+            Clic(w, "Abono");
+            d = Dialogo(w);
+            Teclear(d, "5.00");
+            Clic(d, "Guardar abono");
+            Assert.True(Dice(d, "no se entiende"));
+            Clic(d, "Cancelar");
+
+            Clic(w, "Anular"); // el más reciente: el pago
+            Clic(Dialogo(w), "Anular");
+            Assert.Equal("₡35.500", Saldo(w));
+
+            Clic(w, "Copiar resumen");
+            Assert.EndsWith("*A favor ₡35.500*", await w.Clipboard!.TryGetTextAsync());
+
+            Clic(w, "Nuevo cliente");
+            d = Dialogo(w);
+            Teclear(d, "Carlos");
+            Enter(d);
+            Uno<TextBox>(w, t => t.PlaceholderText?.StartsWith("Buscar") == true).Text = "maria";
+            Dispatcher.UIThread.RunJobs();
+            Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => Nombre(b).StartsWith("2 Carlos"));
+            Uno<Button>(w, b => Nombre(b).StartsWith("1 María")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal("₡35.500", Saldo(w));
+            Uno<TextBox>(w, t => t.PlaceholderText?.StartsWith("Buscar") == true).Text = "";
+            Foto(w, "principal");
+            w.Close();
+
+            w = new VentanaPrincipal(new Almacen(dir));
+            w.Show();
+            Assert.True(Dice(w, "₡35.500"));
+            Assert.True(Dice(w, "Carlos"));
+            w.Close();
+
+            File.WriteAllText(Path.Combine(dir, "datos.json"), "{x");
+            w = new VentanaPrincipal(new Almacen(dir));
+            w.Show();
+            Assert.True(Dice(w, "No se pudieron abrir los datos"));
+            w.Close();
+            return true;
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task SorteosSeAgreganSeQuitanYQuedanGuardados()
+    {
+        var dir = Directory.CreateTempSubdirectory("cuentas-").FullName;
+        // Archivo de la versión anterior, sin lista de sorteos.
+        File.WriteAllText(Path.Combine(dir, "datos.json"), """
+            {"clientes":[{"id":"a","numero":1,"nombre":"Ana","telefono":"","nota":""}],
+            "movimientos":[{"id":"m","clienteId":"a","tipo":"jugada","fecha":"2026-12-24","creado":1,"monto":5000,"sorteo":"Noche"}]}
+            """);
+        using var sesion = HeadlessUnitTestSession.StartNew(typeof(AppDePrueba));
+        await sesion.Dispatch(() =>
+        {
+            var w = new VentanaPrincipal(new Almacen(dir));
+            w.Show();
+            Clic(w, "Sorteos");
+            var d = Dialogo(w);
+            Assert.True(Dice(d, "Mediodía"));
+            Teclear(d, "tarde");
+            Enter(d);
+            Assert.True(Dice(d, "ya está en la lista"));
+            Uno<TextBox>(d, _ => true).Text = "";
+            Teclear(d, "Nica 3pm");
+            Enter(d);
+            foreach (var s in new[] { "Mediodía", "Tarde", "Noche", "Nica 3pm" })
+                Uno<Button>(d, b => Nombre(b) == "Quitar " + s).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Clic(d, "Guardar sorteos");
+            Assert.True(Dice(d, "Deja al menos un sorteo"));
+            Teclear(d, "Nica 3pm", "Panamá"); // el segundo queda escrito, sin agregar
+            Foto(d, "sorteos");
+            Clic(d, "Guardar sorteos");
+            Assert.Empty(w.OwnedWindows);
+
+            Uno<Button>(w, b => Nombre(b).StartsWith("1 Ana")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Foto(w, "principal");
+            Assert.True(Dice(w, "Noche")); // lo ya anotado no cambia
+            Clic(w, "Anotar jugada");
+            d = Dialogo(w);
+            var combo = Uno<ComboBox>(d, _ => true);
+            Assert.Equal(["Nica 3pm", "Panamá"], combo.Items.Cast<string>());
+            combo.SelectedItem = "Panamá";
+            Teclear(d, "1000");
+            Enter(d);
+            Assert.True(Dice(w, "Panamá"));
+            w.Close();
+
+            using var a = new Almacen(dir);
+            var datos = a.Cargar();
+            Assert.Equal(["Nica 3pm", "Panamá"], datos.Sorteos);
+            Assert.Equal(["Noche", "Panamá"], datos.Movimientos!.Select(m => m.Sorteo));
+            return true;
+        }, CancellationToken.None);
+    }
+
+    private static string Nombre(Button b) => Avalonia.Automation.AutomationProperties.GetName(b) ?? "";
+}
