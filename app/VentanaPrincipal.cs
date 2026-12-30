@@ -27,7 +27,10 @@ public sealed class VentanaPrincipal : Window
     private List<Cliente> _clientes = [];
     private List<Movimiento> _movs = [];
     private List<string> _sorteos = Datos.SorteosIniciales;
+    private string _orden = Cuentas.Ordenes[0].Clave;
     private string? _elegido;
+    private readonly ComboBox _ordenar = new() { ItemsSource = Cuentas.Ordenes.Select(o => o.Nombre).ToList() };
+    private readonly StackPanel _mover;
 
     public VentanaPrincipal(Almacen almacen)
     {
@@ -41,10 +44,19 @@ public sealed class VentanaPrincipal : Window
         var nuevo = Ui.Boton("Nuevo cliente", () => EditarCliente(null), principal: true);
         nuevo.HorizontalAlignment = HorizontalAlignment.Stretch;
         nuevo.HorizontalContentAlignment = HorizontalAlignment.Center;
+        _ordenar.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Avalonia.Automation.AutomationProperties.SetName(_ordenar, "Ordenar clientes");
+        var rotulo = Ui.Texto("Ordenar", 13, Ui.Suave);
+        rotulo.VerticalAlignment = VerticalAlignment.Center;
+        var orden = Ui.Columnas("Auto,*", rotulo, _ordenar.En(1));
+        orden.ColumnSpacing = 10;
+        _mover = Ui.Fila(8, Ui.Texto("Mover:", 13, Ui.Suave), Ui.Enlace("Al inicio", () => Mover(int.MinValue)),
+            Ui.Enlace("Subir", () => Mover(-1)), Ui.Enlace("Bajar", () => Mover(1)));
+        foreach (var hijo in _mover.Children) hijo.VerticalAlignment = VerticalAlignment.Center;
         var arriba = Ui.Pila(10,
             Ui.Columnas("*,*", Ui.Pila(0, Ui.Texto("Te deben", 13, Ui.Suave), _teDeben),
                 Ui.Pila(0, Ui.Texto("Debes a clientes", 13, Ui.Suave), _debes).En(1)),
-            _buscar, nuevo);
+            _buscar, nuevo, orden, _mover);
         arriba.Margin = new Thickness(16);
         var sorteos = Ui.Enlace("Sorteos", EditarSorteos);
         var pie = Ui.Fila(12, sorteos, Ui.Enlace("Abrir carpeta de datos", AbrirCarpeta));
@@ -70,12 +82,15 @@ public sealed class VentanaPrincipal : Window
             var datos = _almacen.Cargar();
             (_clientes, _movs) = (datos.Clientes!, datos.Movimientos!);
             if (datos.Sorteos is { Count: > 0 }) _sorteos = datos.Sorteos;
+            if (Cuentas.Ordenes.Any(o => o.Clave == datos.Orden)) _orden = datos.Orden!;
+            ElegirOrden();
+            _ordenar.SelectionChanged += (_, _) => CambiarOrden();
             _buscar.TextChanged += (_, _) => PintarLista();
             Pintar();
         }
         catch (Exception e) when (e is ErrorDatos or IOException or UnauthorizedAccessException)
         {
-            _buscar.IsEnabled = nuevo.IsEnabled = sorteos.IsEnabled = false;
+            _buscar.IsEnabled = nuevo.IsEnabled = sorteos.IsEnabled = _ordenar.IsEnabled = _mover.IsVisible = false;
             _cuenta.Content = Mensaje("No se pudieron abrir los datos", e.Message, Ui.Boton("Abrir carpeta de datos", AbrirCarpeta, true));
         }
     }
@@ -83,15 +98,41 @@ public sealed class VentanaPrincipal : Window
     // ---------- acciones ----------
 
     /// <summary>Primero guarda en disco; la pantalla cambia solo si se guardó. Devuelve el error, o null.</summary>
-    private string? Guardar(List<Cliente> clientes, List<Movimiento> movs, string mensaje, List<string>? sorteos = null)
+    private string? Guardar(List<Cliente> clientes, List<Movimiento> movs, string? mensaje, List<string>? sorteos = null, string? orden = null)
     {
         sorteos ??= _sorteos;
-        try { _almacen.Guardar(new Datos { Clientes = clientes, Movimientos = movs, Sorteos = sorteos }); }
+        orden ??= _orden;
+        try { _almacen.Guardar(new Datos { Clientes = clientes, Movimientos = movs, Sorteos = sorteos, Orden = orden }); }
         catch (ErrorDatos e) { return e.Message; }
-        (_clientes, _movs, _sorteos) = (clientes, movs, sorteos);
+        (_clientes, _movs, _sorteos, _orden) = (clientes, movs, sorteos, orden);
         Pintar();
-        Avisar(mensaje);
+        if (mensaje is not null) Avisar(mensaje);
         return null;
+    }
+
+    private void ElegirOrden() => _ordenar.SelectedIndex = Array.FindIndex(Cuentas.Ordenes, o => o.Clave == _orden);
+
+    private void CambiarOrden()
+    {
+        var clave = Cuentas.Ordenes[Math.Max(0, _ordenar.SelectedIndex)].Clave;
+        if (clave == _orden || Guardar(_clientes, _movs, null, orden: clave) is not { } error) return;
+        ElegirOrden();
+        Avisar(error);
+    }
+
+    /// <summary>Mueve al cliente elegido en "Mi orden", que es el orden en que se guardan los clientes.</summary>
+    private void Mover(int pasos)
+    {
+        var de = _clientes.FindIndex(c => c.Id == _elegido);
+        if (de < 0) return;
+        var a = pasos == int.MinValue ? 0 : Math.Clamp(de + pasos, 0, _clientes.Count - 1);
+        if (a == de) return;
+        List<Cliente> nuevos = [.. _clientes];
+        nuevos.RemoveAt(de);
+        nuevos.Insert(a, _clientes[de]);
+        if (Guardar(nuevos, _movs, null) is { } error) { Avisar(error); return; }
+        // La lista se acaba de pintar: hay que esperar a que tenga medidas.
+        Dispatcher.UIThread.Post(() => { if (a < _lista.Children.Count) _lista.Children[a].BringIntoView(); }, DispatcherPriority.Background);
     }
 
     private void Avisar(string texto)
@@ -164,13 +205,15 @@ public sealed class VentanaPrincipal : Window
     private void PintarLista()
     {
         var saldos = _movs.ToLookup(m => m.ClienteId);
-        var todos = _clientes.Select(c => (Cliente: c, Saldo: Cuentas.Saldo(saldos[c.Id]))).ToList();
+        var todos = Cuentas.Ordenar(_clientes, saldos, _orden);
         _teDeben.Text = Cuentas.Colones(todos.Sum(x => Math.Max(0, x.Saldo)));
         _debes.Text = Cuentas.Colones(todos.Sum(x => Math.Min(0, x.Saldo)));
 
         var q = Cuentas.SinAcentos(_buscar.Text).Trim();
+        // Con una búsqueda activa no se ve entre quiénes se mueve.
+        _mover.IsVisible = _orden == Cuentas.OrdenManual && q == "" && _clientes.Exists(c => c.Id == _elegido);
         _lista.Children.Clear();
-        foreach (var (c, s) in todos.OrderByDescending(x => x.Saldo).ThenBy(x => x.Cliente.Numero))
+        foreach (var (c, s) in todos)
             if (q == "" || Cuentas.SinAcentos($"{c.Numero} {c.Nombre} {c.Telefono}").Contains(q, StringComparison.Ordinal))
                 _lista.Children.Add(FilaCliente(c, s));
         if (_lista.Children.Count == 0)
@@ -246,6 +289,9 @@ public sealed class VentanaPrincipal : Window
             Ui.Texto("Monto", 13, Ui.Suave, true).ALaDerecha().En(2), Ui.Texto("Saldo", 13, Ui.Suave, true).ALaDerecha().En(3));
         titulos.Margin = new Thickness(14, 10);
         DockPanel.SetDock(titulos, Dock.Top);
+        var leyenda = Ui.Fila(16, Ui.Texto("● Entra: jugadas y abonos", 12, Ui.Verde), Ui.Texto("● Sale: premios y pagos", 12, Ui.Rojo));
+        leyenda.Margin = new Thickness(2, 0, 0, 8);
+        DockPanel.SetDock(leyenda, Dock.Top);
         // Solo crea las filas visibles: la cuenta sigue ágil con miles de movimientos.
         var filas = new ItemsControl
         {
@@ -253,6 +299,7 @@ public sealed class VentanaPrincipal : Window
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
             ItemTemplate = new FuncDataTemplate<FilaTabla>((f, _) => f is null ? null : FilaMovimiento(f.Mov, f.Acumulado))
         };
+        leyenda.IsVisible = movs.Count > 0;
         Control tabla = movs.Count == 0
             ? Ui.Texto("Sin movimientos. Empieza con \"Anotar jugada\".", color: Ui.Suave)
             : new Border
@@ -260,7 +307,7 @@ public sealed class VentanaPrincipal : Window
                 Background = Ui.Papel, BorderBrush = Ui.Borde, BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top,
                 Child = new DockPanel { Children = { titulos, new ScrollViewer { Content = filas } } }
             };
-        _cuenta.Content = new DockPanel { Margin = new Thickness(28, 24), Children = { arriba, tabla } };
+        _cuenta.Content = new DockPanel { Margin = new Thickness(28, 24), Children = { arriba, leyenda, tabla } };
     }
 
     private sealed record FilaTabla(Movimiento Mov, long Acumulado);
@@ -269,11 +316,12 @@ public sealed class VentanaPrincipal : Window
     {
         var suma = Cuentas.Signo(m.Tipo) > 0;
         var tinta = m.Anulado ? Ui.Suave : Ui.Tinta;
+        var color = m.Anulado ? Ui.Suave : Cuentas.EsEntrada(m.Tipo) ? Ui.Verde : Ui.Rojo;
         var detalle = Cuentas.Detalle(m);
         TextBlock[] tachables =
         [
-            Ui.Texto(Cuentas.FechaCorta(m.Fecha), color: tinta), Ui.Texto(Cuentas.NombreDe(m.Tipo), color: tinta, negrita: true),
-            Ui.Texto(detalle, 13, Ui.Suave), Ui.Texto((suma ? "+" : "−") + Cuentas.Colones(m.Monto), color: m.Anulado || suma ? tinta : Ui.Verde)
+            Ui.Texto(Cuentas.FechaCorta(m.Fecha), color: tinta), Ui.Texto(Cuentas.NombreDe(m.Tipo), color: color, negrita: true),
+            Ui.Texto(detalle, 13, Ui.Suave), Ui.Texto((suma ? "+" : "−") + Cuentas.Colones(m.Monto), color: color, negrita: true)
         ];
         if (m.Anulado) foreach (var t in tachables) t.TextDecorations = TextDecorations.Strikethrough;
         var fila = Ui.Columnas(AnchosTabla, tachables[0], Ui.Pila(0, tachables[1], detalle == "" ? null : tachables[2]).En(1),
@@ -286,6 +334,10 @@ public sealed class VentanaPrincipal : Window
             anular.Padding = new Thickness(4, 0);
             fila.Children.Add(anular);
         }
-        return new Border { BorderBrush = Ui.Borde, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(14, 10), Child = fila };
+        return new Border
+        {
+            BorderBrush = Ui.Borde, BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = new Border { BorderBrush = m.Anulado ? Ui.Borde : color, BorderThickness = new Thickness(4, 0, 0, 0), Padding = new Thickness(10, 10, 14, 10), Child = fila }
+        };
     }
 }

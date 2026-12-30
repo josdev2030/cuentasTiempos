@@ -262,5 +262,66 @@ public class RecorridoPruebas
         }, CancellationToken.None);
     }
 
+    [Fact]
+    public async Task ListaSeOrdenaAPreferenciaYLosMovimientosTienenColor()
+    {
+        var dir = Directory.CreateTempSubdirectory("cuentas-").FullName;
+        File.WriteAllText(Path.Combine(dir, "datos.json"), """
+            {"clientes":[{"id":"b","numero":3,"nombre":"Beto"},{"id":"a","numero":2,"nombre":"Álvaro"},{"id":"z","numero":1,"nombre":"Zoe"}],
+            "movimientos":[{"id":"1","clienteId":"a","tipo":"jugada","fecha":"2026-12-24","creado":1,"monto":5000},
+            {"id":"2","clienteId":"b","tipo":"jugada","fecha":"2026-12-24","creado":2,"monto":1000},
+            {"id":"3","clienteId":"z","tipo":"jugada","fecha":"2026-12-24","creado":3,"monto":2000},
+            {"id":"4","clienteId":"z","tipo":"premio","fecha":"2026-12-24","creado":4,"monto":300},
+            {"id":"5","clienteId":"z","tipo":"abono","fecha":"2026-12-24","creado":5,"monto":200},
+            {"id":"6","clienteId":"z","tipo":"pago","fecha":"2026-12-24","creado":6,"monto":100},
+            {"id":"7","clienteId":"z","tipo":"premio","fecha":"2026-12-24","creado":7,"monto":900,"anulado":true}]}
+            """);
+        using var sesion = HeadlessUnitTestSession.StartNew(typeof(AppDePrueba));
+        await sesion.Dispatch(() =>
+        {
+            var w = new VentanaPrincipal(new Almacen(dir));
+            w.Show();
+            string Orden()
+            {
+                Dispatcher.UIThread.RunJobs();
+                return string.Concat(w.GetVisualDescendants().OfType<Button>().Select(Nombre)
+                    .Where(n => n.Length > 2 && char.IsDigit(n[0])).Select(n => n[2]));
+            }
+            var combo = Uno<ComboBox>(w, _ => true);
+            Assert.Equal("ÁZB", Orden()); // como antes: más deuda primero
+            combo.SelectedItem = "Nombre (A-Z)";
+            Assert.Equal("ÁBZ", Orden());
+            combo.SelectedItem = "Número de cliente";
+            Assert.Equal("ZÁB", Orden());
+            combo.SelectedItem = "Último movimiento";
+            Assert.Equal("ZBÁ", Orden());
+            Assert.False(Dice(w, "Mover:"));
+
+            combo.SelectedItem = "Mi orden";
+            Assert.Equal("BÁZ", Orden());
+            Uno<Button>(w, b => Nombre(b).StartsWith("1 Zoe")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(Dice(w, "Mover:"));
+            Clic(w, "Subir");
+            Assert.Equal("BZÁ", Orden());
+            Clic(w, "Al inicio");
+            Clic(w, "Subir"); // ya está arriba: no cambia
+            Assert.Equal("ZBÁ", Orden());
+            Clic(w, "Bajar");
+            Assert.Equal("BZÁ", Orden());
+
+            foreach (var (monto, color) in new[] { ("+₡2.000", Ui.Verde), ("−₡200", Ui.Verde), ("−₡300", Ui.Rojo), ("+₡100", Ui.Rojo), ("−₡900", Ui.Suave) })
+                Assert.Same(color, Uno<TextBlock>(w, t => t.Text == monto).Foreground);
+            Foto(w, "orden-colores");
+            w.Close();
+
+            w = new VentanaPrincipal(new Almacen(dir));
+            w.Show();
+            Assert.Equal("BZÁ", Orden());
+            Assert.Equal("Mi orden", Uno<ComboBox>(w, _ => true).SelectedItem);
+            w.Close();
+            return true;
+        }, CancellationToken.None);
+    }
+
     private static string Nombre(Control b) => Avalonia.Automation.AutomationProperties.GetName(b) ?? "";
 }

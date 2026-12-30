@@ -1,7 +1,5 @@
 bin/
 obj/
 entrega/
-node_modules/
-dist/
 CuentasTiempos-datos/
 .DS_Store

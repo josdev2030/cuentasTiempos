@@ -26,8 +26,8 @@ cat > "$bulto/Contents/Info.plist" <<'P'
   <key>CFBundleExecutable</key><string>CuentasTiempos</string>
   <key>CFBundleIconFile</key><string>icono.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>2.1.0</string>
-  <key>CFBundleShortVersionString</key><string>2.1.0</string>
+  <key>CFBundleVersion</key><string>2.2.0</string>
+  <key>CFBundleShortVersionString</key><string>2.2.0</string>
   <key>CFBundleDevelopmentRegion</key><string>es</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

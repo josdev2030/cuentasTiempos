@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
     <Product>Cuentas Tiempos</Product>
     <ApplicationIcon>icono.ico</ApplicationIcon>
     <SatelliteResourceLanguages>es</SatelliteResourceLanguages>
@@ -17,6 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <AvaloniaResource Include="icono.png" />
+    <InternalsVisibleTo Include="Pruebas" />
     <PackageReference Include="Avalonia" Version="12.2.2" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />

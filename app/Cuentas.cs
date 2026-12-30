@@ -32,6 +32,31 @@ public static partial class Cuentas
     /// <summary>1 aumenta lo que debe el cliente; -1 lo baja.</summary>
     public static int Signo(string tipo) => tipo is Jugada or Pago ? 1 : -1;
 
+    /// <summary>Entrada: lo que gana o recibe quien vende (jugadas y abonos). Lo demás sale: premios y pagos.</summary>
+    public static bool EsEntrada(string tipo) => tipo is Jugada or Abono;
+
+    public const string OrdenManual = "manual";
+
+    /// <summary>Formas de ordenar la lista: clave que se guarda y nombre que se muestra. La primera es la inicial.</summary>
+    public static readonly (string Clave, string Nombre)[] Ordenes =
+    [
+        ("deuda", "Más deuda primero"), ("nombre", "Nombre (A-Z)"), ("numero", "Número de cliente"),
+        ("reciente", "Último movimiento"), (OrdenManual, "Mi orden")
+    ];
+
+    public static List<(Cliente Cliente, long Saldo)> Ordenar(IEnumerable<Cliente> clientes, ILookup<string, Movimiento> movs, string orden)
+    {
+        var todos = clientes.Select(c => (Cliente: c, Saldo: Saldo(movs[c.Id])));
+        return [.. orden switch
+        {
+            OrdenManual => todos,
+            "nombre" => todos.OrderBy(x => SinAcentos(x.Cliente.Nombre), StringComparer.Ordinal).ThenBy(x => x.Cliente.Numero),
+            "numero" => todos.OrderBy(x => x.Cliente.Numero),
+            "reciente" => todos.OrderByDescending(x => movs[x.Cliente.Id].Select(m => m.Creado).DefaultIfEmpty().Max()).ThenBy(x => x.Cliente.Numero),
+            _ => todos.OrderByDescending(x => x.Saldo).ThenBy(x => x.Cliente.Numero)
+        }];
+    }
+
     public static string NombreDe(string tipo) => tipo switch
     {
         Jugada => "Jugada", Premio => "Premio", Abono => "Abono", _ => "Pago al cliente"

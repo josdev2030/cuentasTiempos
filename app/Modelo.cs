@@ -37,6 +37,9 @@ public sealed record Datos
     /// <summary>Nulo en archivos de versiones anteriores: se usan los de siempre.</summary>
     public List<string>? Sorteos { get; init; }
 
+    /// <summary>Cómo se ordena la lista de clientes; ver <see cref="Cuentas.Ordenes"/>. El orden manual es el de <see cref="Clientes"/>.</summary>
+    public string? Orden { get; init; }
+
     public static List<string> SorteosIniciales => ["Mediodía", "Tarde", "Noche"];
 
     public static Datos Vacio => new() { Clientes = [], Movimientos = [] };
